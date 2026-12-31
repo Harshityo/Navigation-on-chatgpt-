@@ -4,4 +4,4 @@
     android:notificationTimeout="100"
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="false"
-    android:description="Shows navigation controls while ChatGPT is open. Uses local accessibility scrolling and does not store or transmit conversation text."/>
+    android:description="@string/accessibility_service_description"/>
