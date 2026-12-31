@@ -24,10 +24,11 @@ class NavigatorAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
+        // Window-change events are also emitted when accessibility overlays are added.
+        // Reacting to those events made the panel repeatedly remove and re-add itself.
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
-        if (pkg == CHATGPT_PACKAGE) showPanel()
-        else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) hidePanel()
+        if (pkg == CHATGPT_PACKAGE) showPanel() else hidePanel()
     }
 
     override fun onInterrupt() = hidePanel()
@@ -47,6 +48,7 @@ class NavigatorAccessibilityService : AccessibilityService() {
                 setColor(0xEE20242C.toInt())
                 cornerRadius = dp(22).toFloat()
             }
+            isClickable = true
         }
         val label = TextView(this).apply {
             text = "NAV"
@@ -71,7 +73,10 @@ class NavigatorAccessibilityService : AccessibilityService() {
             windowManager?.addView(wrap, params)
             panel = wrap
             attached = true
-        } catch (_: Exception) { attached = false }
+        } catch (_: Exception) {
+            panel = null
+            attached = false
+        }
     }
 
     private fun makeButton(symbol: String, description: String, action: Int): TextView = TextView(this).apply {
@@ -81,7 +86,9 @@ class NavigatorAccessibilityService : AccessibilityService() {
         gravity = Gravity.CENTER
         setTextColor(0xFFFFFFFF.toInt())
         setPadding(0, dp(5), 0, dp(5))
-        minHeight = dp(42)
+        minHeight = dp(46)
+        isClickable = true
+        isFocusable = true
         setOnClickListener { scroll(action) }
     }
 
@@ -96,7 +103,7 @@ class NavigatorAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return
         try {
             val target = findScrollable(root)
-            (target ?: root).performAction(action)
+            try { (target ?: root).performAction(action) } finally { target?.recycle() }
         } finally { root.recycle() }
     }
 
