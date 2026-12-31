@@ -1,6 +1,9 @@
 package com.harshit.replynavigator
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
@@ -9,6 +12,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 
 class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -24,7 +28,7 @@ class MainActivity : Activity() {
             textSize = 24f
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         layout.addView(TextView(this).apply {
-            text = "This prototype adds a draggable floating panel over ChatGPT. Its arrows scroll the accessible conversation view up or down. Exact assistant-reply boundaries are not yet supported and must be validated against the accessibility tree on your phone."
+            text = "The current build is a diagnostic step toward exact reply navigation. Open a ChatGPT conversation with several visible messages, tap the i button on the floating panel, then return here and copy the accessibility structure report. The report contains layout metadata only; it does not include message text."
             textSize = 16f
             setPadding(0, pad, 0, pad)
         })
@@ -38,8 +42,22 @@ class MainActivity : Activity() {
                 packageManager.getLaunchIntentForPackage("com.openai.chatgpt")?.let(::startActivity)
             }
         })
+        layout.addView(Button(this).apply {
+            text = "Copy accessibility structure report"
+            setOnClickListener {
+                val report = getSharedPreferences(NavigatorAccessibilityService.PREFS, Context.MODE_PRIVATE)
+                    .getString(NavigatorAccessibilityService.KEY_REPORT, null)
+                if (report.isNullOrBlank()) {
+                    Toast.makeText(this@MainActivity, "Open ChatGPT and tap the i button first.", Toast.LENGTH_LONG).show()
+                } else {
+                    val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Reply Navigator layout report", report))
+                    Toast.makeText(this@MainActivity, "Report copied. Paste it into this chat.", Toast.LENGTH_LONG).show()
+                }
+            }
+        })
         layout.addView(TextView(this).apply {
-            text = "How to use\n1. Enable Reply Navigator in Android Accessibility settings.\n2. Open ChatGPT.\n3. Use the floating up/down buttons to scroll. Drag the NAV label to reposition the panel.\n\nPrivacy: this prototype does not save or send conversation text. Accessibility access is powerful; enable it only if you trust this app."
+            text = "Privacy: the diagnostic report records view classes, resource IDs, screen bounds and node structure only. It does not record message text or send data anywhere."
             textSize = 13f
             setPadding(0, pad, 0, 0)
         })
