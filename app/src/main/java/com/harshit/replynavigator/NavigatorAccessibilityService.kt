@@ -1,8 +1,12 @@
 package com.harshit.replynavigator
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -16,6 +20,7 @@ class NavigatorAccessibilityService : AccessibilityService() {
     private var windowManager: WindowManager? = null
     private var panel: LinearLayout? = null
     private var attached = false
+    private val handler = Handler(Looper.getMainLooper())
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -24,14 +29,17 @@ class NavigatorAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
-        // Window-change events are also emitted when accessibility overlays are added.
-        // Reacting to those events made the panel repeatedly remove and re-add itself.
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
+
+        // Adding/removing TYPE_ACCESSIBILITY_OVERLAY can produce events for this app.
+        // Never interpret our own overlay event as ChatGPT leaving the foreground.
+        if (pkg == packageName) return
+
         if (pkg == CHATGPT_PACKAGE) showPanel() else hidePanel()
     }
 
-    override fun onInterrupt() = hidePanel()
+    override fun onInterrupt() = Unit
 
     override fun onDestroy() {
         hidePanel()
@@ -64,7 +72,7 @@ class NavigatorAccessibilityService : AccessibilityService() {
         wrap.addView(label)
         wrap.addView(makeButton("↓", "Scroll conversation down", AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
         val params = WindowManager.LayoutParams(
-            dp(58), WindowManager.LayoutParams.WRAP_CONTENT,
+            dp(64), WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
@@ -85,8 +93,8 @@ class NavigatorAccessibilityService : AccessibilityService() {
         textSize = 27f
         gravity = Gravity.CENTER
         setTextColor(0xFFFFFFFF.toInt())
-        setPadding(0, dp(5), 0, dp(5))
-        minHeight = dp(46)
+        setPadding(0, dp(8), 0, dp(8))
+        minHeight = dp(52)
         isClickable = true
         isFocusable = true
         setOnClickListener { scroll(action) }
@@ -100,18 +108,40 @@ class NavigatorAccessibilityService : AccessibilityService() {
     }
 
     private fun scroll(action: Int) {
-        val root = rootInActiveWindow ?: return
-        try {
-            val target = findScrollable(root)
-            try { (target ?: root).performAction(action) } finally { target?.recycle() }
-        } finally { root.recycle() }
+        // Search the actual ChatGPT application window, not the floating overlay window.
+        for (win in windows) {
+            val root = try { win.root } catch (_: Exception) { null } ?: continue
+            try {
+                if (root.packageName?.toString() != CHATGPT_PACKAGE) continue
+                val target = findScrollable(root, action)
+                if (target != null) {
+                    val worked = try { target.performAction(action) } finally { target.recycle() }
+                    if (worked) return
+                }
+            } finally {
+                root.recycle()
+            }
+        }
+
+        // Fallback for ChatGPT builds whose conversation view does not expose scroll actions.
+        val dm = resources.displayMetrics
+        val x = dm.widthPixels * 0.5f
+        val fromY = dm.heightPixels * if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) 0.72f else 0.32f
+        val toY = dm.heightPixels * if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) 0.32f else 0.72f
+        val path = Path().apply { moveTo(x, fromY); lineTo(x, toY) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 280))
+            .build()
+        dispatchGesture(gesture, null, null)
     }
 
-    private fun findScrollable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (node.isScrollable) return AccessibilityNodeInfo.obtain(node)
+    private fun findScrollable(node: AccessibilityNodeInfo, action: Int): AccessibilityNodeInfo? {
+        if (node.isScrollable && node.actionList.any { it.id == action }) {
+            return AccessibilityNodeInfo.obtain(node)
+        }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val found = findScrollable(child)
+            val found = findScrollable(child, action)
             child.recycle()
             if (found != null) return found
         }
