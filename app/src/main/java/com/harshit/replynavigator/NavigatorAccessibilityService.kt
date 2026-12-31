@@ -6,8 +6,6 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Typeface
-import android.os.Handler
-import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -21,6 +19,7 @@ class NavigatorAccessibilityService : AccessibilityService() {
     private var windowManager: WindowManager? = null
     private var panel: LinearLayout? = null
     private var attached = false
+    private var lastEventPackage: String = "none"
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -29,8 +28,9 @@ class NavigatorAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
-        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
+        lastEventPackage = pkg
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         if (pkg == packageName) return
         if (pkg == CHATGPT_PACKAGE) showPanel() else hidePanel()
     }
@@ -67,7 +67,6 @@ class NavigatorAccessibilityService : AccessibilityService() {
         wrap.addView(makeButton("↑", "Scroll conversation up", AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))
         wrap.addView(label)
         wrap.addView(makeButton("↓", "Scroll conversation down", AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
-        // Temporary diagnostic control: captures hierarchy metadata only, never message text.
         wrap.addView(makeButton("i", "Inspect ChatGPT layout", null))
         val params = WindowManager.LayoutParams(
             dp(64), WindowManager.LayoutParams.WRAP_CONTENT,
@@ -95,9 +94,7 @@ class NavigatorAccessibilityService : AccessibilityService() {
         minHeight = dp(48)
         isClickable = true
         isFocusable = true
-        setOnClickListener {
-            if (action == null) saveHierarchyReport() else scroll(action)
-        }
+        setOnClickListener { if (action == null) saveHierarchyReport() else scroll(action) }
     }
 
     private fun hidePanel() {
@@ -107,12 +104,30 @@ class NavigatorAccessibilityService : AccessibilityService() {
         attached = false
     }
 
-    private fun scroll(action: Int) {
-        // Keep the existing basic scroll controls while we inspect the message structure.
+    private fun rootsForChatGPT(): List<Pair<String, AccessibilityNodeInfo>> {
+        val found = mutableListOf<Pair<String, AccessibilityNodeInfo>>()
+        val seen = mutableSetOf<String>()
+        val active = try { rootInActiveWindow } catch (_: Exception) { null }
+        if (active != null) {
+            val pkg = active.packageName?.toString() ?: "unknown"
+            if (pkg == CHATGPT_PACKAGE) {
+                found.add("active:$pkg" to active)
+                seen.add("active")
+            } else active.recycle()
+        }
         for (win in windows) {
             val root = try { win.root } catch (_: Exception) { null } ?: continue
+            val pkg = root.packageName?.toString() ?: "unknown"
+            if (pkg == CHATGPT_PACKAGE && seen.add("window:${win.id}")) {
+                found.add("window:${win.id}:$pkg" to root)
+            } else root.recycle()
+        }
+        return found
+    }
+
+    private fun scroll(action: Int) {
+        for ((_, root) in rootsForChatGPT()) {
             try {
-                if (root.packageName?.toString() != CHATGPT_PACKAGE) continue
                 val target = findScrollable(root, action)
                 if (target != null) {
                     val worked = try { target.performAction(action) } finally { target.recycle() }
@@ -132,26 +147,34 @@ class NavigatorAccessibilityService : AccessibilityService() {
 
     private fun saveHierarchyReport() {
         val report = StringBuilder("Reply Navigator accessibility structure report\n")
-        var nodeCount = 0
-        for (win in windows) {
+        report.append("Last accessibility event package: ").append(lastEventPackage).append('\n')
+        val allWindows = try { windows } catch (_: Exception) { emptyList() }
+        report.append("Visible accessibility windows: ").append(allWindows.size).append('\n')
+        for (win in allWindows) {
             val root = try { win.root } catch (_: Exception) { null } ?: continue
             try {
-                if (root.packageName?.toString() != CHATGPT_PACKAGE) continue
-                report.append("WINDOW type=").append(win.type).append(" bounds=")
-                    .append(bounds(root)).append('\n')
-                nodeCount += appendNodeReport(root, report, 0, 260 - nodeCount)
+                report.append("WINDOW id=").append(win.id)
+                    .append(" type=").append(win.type)
+                    .append(" package=").append(root.packageName ?: "unknown")
+                    .append(" class=").append(root.className ?: "unknown")
+                    .append(" bounds=").append(bounds(root)).append('\n')
             } finally { root.recycle() }
-            if (nodeCount >= 260) break
         }
-        if (nodeCount == 0) report.append("No ChatGPT accessibility nodes found. Open a conversation first.\n")
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-            .putString(KEY_REPORT, report.toString()).apply()
+        var count = 0
+        for ((source, root) in rootsForChatGPT()) {
+            try {
+                report.append("CHATGPT ROOT ").append(source).append(" bounds=").append(bounds(root)).append('\n')
+                count += appendNodeReport(root, report, 0, 280 - count)
+            } finally { root.recycle() }
+            if (count >= 280) break
+        }
+        if (count == 0) report.append("No ChatGPT root available. Keep a ChatGPT conversation in the foreground and tap i again.\n")
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_REPORT, report.toString()).apply()
     }
 
     private fun appendNodeReport(node: AccessibilityNodeInfo, out: StringBuilder, depth: Int, remaining: Int): Int {
         if (remaining <= 0) return 0
-        val b = StringBuilder()
-        b.append("  ".repeat(depth.coerceAtMost(12)))
+        out.append("  ".repeat(depth.coerceAtMost(12)))
             .append(node.className ?: "?")
             .append(" id=").append(node.viewIdResourceName ?: "-")
             .append(" bounds=").append(bounds(node))
@@ -161,7 +184,6 @@ class NavigatorAccessibilityService : AccessibilityService() {
             .append(" textLen=").append(node.text?.length ?: 0)
             .append(" descLen=").append(node.contentDescription?.length ?: 0)
             .append('\n')
-        out.append(b)
         var count = 1
         for (i in 0 until node.childCount) {
             if (count >= remaining) break
