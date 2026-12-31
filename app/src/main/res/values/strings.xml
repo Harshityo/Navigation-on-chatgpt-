@@ -1,0 +1,3 @@
+<resources>
+    <string name="accessibility_service_description">Shows navigation controls while ChatGPT is open. Uses local accessibility scrolling and does not store or transmit conversation text.</string>
+</resources>
